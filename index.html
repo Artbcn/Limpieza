@@ -635,13 +635,19 @@ function repSub(t){
   if (t.kind === 'pextra') return t.desc || '';
   return '';
 }
-async function repLoadEmp(){ repEmp = []; if (!sb) return; try{ const r = await sb.from('dist_empleadas').select('*').eq('activa', true).order('orden'); repEmp = r.data || []; }catch(e){} }
-async function repLoadAsig(){ repAsig = {}; if (!sb) return; try{ const r = await sb.from('dist_asig').select('taskkey,asignada').eq('fecha', curISO); (r.data||[]).forEach(x => repAsig[x.taskkey] = x.asignada); }catch(e){} }
-async function repSetAsig(taskkey, asignada){ repAsig[taskkey] = asignada; if (!sb) return; try{ await sb.from('dist_asig').upsert({ id: curISO + '|' + taskkey, fecha: curISO, taskkey, asignada, updated_at: new Date().toISOString() }); }catch(e){} }
+/* OJO: cada carga arma la lista nueva aparte y la cambia de golpe al final. Antes vaciaba la lista ANTES de ir al
+   servidor, y si en ese ratito se dibujaba el parte (p.ej. cuando Recepción publica listados nuevos) salía todo
+   "sin asignar" aunque en la base estuviera bien. Si falla la consulta, se queda lo que había (salvo cambio de día). */
+const repIso = {};
+function repKeep(name){ return repIso[name] === curISO; }
+async function repLoadEmp(){ if (!sb){ repEmp = []; return; } try{ const r = await sb.from('dist_empleadas').select('*').eq('activa', true).order('orden'); if (r.error) throw r.error; repEmp = r.data || []; }catch(e){} }
+async function repLoadAsig(){ const iso = curISO; if (!sb){ repAsig = {}; return; } try{ const r = await sb.from('dist_asig').select('taskkey,asignada').eq('fecha', iso); if (r.error) throw r.error; if (iso !== curISO) return; const m = {}; (r.data||[]).forEach(x => m[x.taskkey] = x.asignada); for (const pk of Object.keys(repAsigPend)) if (pk.startsWith(iso + '|')) m[pk.slice(iso.length + 1)] = repAsigPend[pk]; repAsig = m; repIso.asig = iso; }catch(e){ if (!repKeep('asig')) repAsig = {}; } }
+const repAsigPend = {};   /* asignaciones recién elegidas que todavía se están guardando: mandan sobre lo que traiga el servidor */
+async function repSetAsig(taskkey, asignada){ repAsig[taskkey] = asignada; if (!sb) return; const pk = curISO + '|' + taskkey; repAsigPend[pk] = asignada; try{ await sb.from('dist_asig').upsert({ id: pk, fecha: curISO, taskkey, asignada, updated_at: new Date().toISOString() }); }catch(e){} finally{ if (repAsigPend[pk] === asignada) delete repAsigPend[pk]; } }
 
 /* tareas diarias fijas: se repiten todos los días solas, sin depender del parte del día */
 let repDiarias = [];
-async function repLoadDiarias(){ repDiarias = []; if (!sb) return; try{ const r = await sb.from('dist_tareas_diarias').select('*').eq('activa', true).order('orden'); repDiarias = r.data || []; }catch(e){} }
+async function repLoadDiarias(){ if (!sb){ repDiarias = []; return; } try{ const r = await sb.from('dist_tareas_diarias').select('*').eq('activa', true).order('orden'); if (r.error) throw r.error; repDiarias = r.data || []; }catch(e){} }
 async function repAddDiaria(texto, porApto){ if (!sb || !texto.trim()) return; try{ await sb.from('dist_tareas_diarias').insert({ texto: texto.trim(), orden: Date.now(), por_apto: !!porApto }); }catch(e){} }
 async function repSetZonaTareas(id, tareas){ if (!sb) return; try{ await sb.from('dist_tareas_diarias').update({ tareas }).eq('id', id); }catch(e){} }
 async function repDelDiaria(id){ if (!sb) return; try{ await sb.from('dist_tareas_diarias').update({ activa:false }).eq('id', id); }catch(e){} }
@@ -673,9 +679,9 @@ async function repSetSupDiariaApto(key, sup){
    Acá solo se muestra, para que la encargada pueda anotar quién lo hizo. */
 let repExtraLogs = [];
 async function repLoadExtraLogs(){
-  repExtraLogs = [];
-  if (!sb) return;
-  try{ const r = await sb.from('limp_cierre').select('*').eq('fecha', curISO).eq('kind', 'extra').order('updated_at', {ascending:false}); repExtraLogs = r.data || []; }catch(e){}
+  const iso = curISO;
+  if (!sb){ repExtraLogs = []; return; }
+  try{ const r = await sb.from('limp_cierre').select('*').eq('fecha', iso).eq('kind', 'extra').order('updated_at', {ascending:false}); if (r.error) throw r.error; if (iso !== curISO) return; repExtraLogs = r.data || []; repIso.logs = iso; }catch(e){ if (!repKeep('logs')) repExtraLogs = []; }
 }
 
 /* tareas extra que la ENCARGADA agrega a mano por apartamento en el Reparto
@@ -1408,12 +1414,14 @@ async function renderFondoTab(){
 
 let repExtraTareas = {};   /* hab -> [{id,texto,hecho}] */
 async function repLoadExtraTareas(){
-  repExtraTareas = {};
-  if (!sb) return;
+  const iso = curISO;
+  if (!sb){ repExtraTareas = {}; return; }
   try{
-    const r = await sb.from('dist_extra_tareas').select('*').eq('fecha', curISO).order('created_at');
-    (r.data || []).forEach(x => { (repExtraTareas[x.hab] = repExtraTareas[x.hab] || []).push(x); });
-  }catch(e){}
+    const r = await sb.from('dist_extra_tareas').select('*').eq('fecha', iso).order('created_at');
+    if (r.error) throw r.error; if (iso !== curISO) return;
+    const m = {}; (r.data || []).forEach(x => { (m[x.hab] = m[x.hab] || []).push(x); });
+    repExtraTareas = m; repIso.extra = iso;
+  }catch(e){ if (!repKeep('extra')) repExtraTareas = {}; }
 }
 function repAddExtraTarea(hab, texto){
   if (!sb || !texto.trim()) return;
