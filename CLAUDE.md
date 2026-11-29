@@ -17,7 +17,8 @@ Otros repos relacionados: `reparto` (se embebe en un iframe dentro de Limpieza, 
 ### Cómo están hechas
 - Cada app es **un solo `index.html`** (HTML + CSS + JS en el mismo archivo, sin build, sin dependencias locales). Supabase JS se carga por CDN.
 - Se publican con **GitHub Pages desde `main`**: hacer commit y push a `main` = publicar. No hay otras ramas.
-- Recepción y Limpieza tienen aviso/recarga automática cuando hay versión nueva (hacen `fetch(location.pathname)` y comparan).
+- Recepción y Limpieza tienen aviso/recarga automática cuando hay versión nueva.
+- **Limpieza: en CADA cambio publicado subí `<meta name="app-build" content="AAAA-MM-DDx">` (línea ~8) y el mismo valor en `#appBuild` del header.** El aviso "Hay una versión nueva" compara ese valor; si no lo cambiás, a Eli y las camareras no les aparece.
 
 ### Datos compartidos (un mismo proyecto Supabase)
 - `limp_kv` (k, v jsonb, src, updated_at): almacén clave-valor compartido. Ej.: `art-bases` (listados por día), `art-period-estado` (preventivas/períodos), `art-fondosel-*`. Recepción sincroniza entre PCs con esto y evita pisar datos de otra pestaña.
