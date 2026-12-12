@@ -567,8 +567,22 @@ $('prevDay').addEventListener('click', () => { curISO = toISO(addDays(fromISO(cu
 $('nextDay').addEventListener('click', () => { curISO = toISO(addDays(fromISO(curISO),  1)); loadParte(); });
 
 /* ====== realtime: si cambia el parte o el cierre, avisar/refrescar ====== */
+/* Reconexión del tiempo real. ANTES: cada canal que se cortaba llamaba a subscribe(), que cerraba los 3 canales,
+   y cada cierre volvía a llamar a subscribe()... se multiplicaba x3 cada 3 segundos (cientos de reconexiones por
+   minuto) y la app se ponía lentísima en la PC, que queda abierta todo el día y se duerme. AHORA: una sola
+   reconexión pendiente a la vez, se ignoran los cierres que provocamos nosotros y se espera cada vez un poco más. */
+let rtTimer = null, rtGen = 0, rtEspera = 3000;
+function rtEstado(status, gen){
+  if (gen !== rtGen) return;   /* es de una conexión vieja que cerramos nosotros al reconectar: no es un corte */
+  if (status === 'SUBSCRIBED'){ rtEspera = 3000; return; }
+  if (status !== 'CLOSED' && status !== 'CHANNEL_ERROR' && status !== 'TIMED_OUT') return;
+  if (rtTimer) return;      /* ya hay una reconexión programada */
+  rtTimer = setTimeout(() => { rtTimer = null; subscribe(); if (activeTab === 'parte') loadParte(); }, rtEspera);
+  rtEspera = Math.min(rtEspera * 2, 60000);
+}
 function subscribe(){
   if (!sb) return;
+  const gen = ++rtGen;
   try{ sb.removeAllChannels(); }catch(e){}
   try{
     sb.channel('cierre_parte').on('postgres_changes', { event: '*', schema: 'public', table: 'limp_parte' }, payload => {
@@ -576,7 +590,7 @@ function subscribe(){
       if (!row.fecha || row.fecha < curISO) return;   /* un parte de días posteriores también trae previsión más fresca */
       if (Date.now() < ignoreParteHasta) return;   /* lo cambiamos nosotros recién */
       if (activeTab === 'parte') loadParte(); else $('syncBanner').style.display = 'block';
-    }).subscribe(status => { if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') setTimeout(subscribe, 3000); });
+    }).subscribe(st => rtEstado(st, gen));
   }catch(e){}
   try{
     sb.channel('cierre_kv').on('postgres_changes', { event: '*', schema: 'public', table: 'limp_kv' }, payload => {
@@ -588,14 +602,14 @@ function subscribe(){
         if (activeTab === 'fondo') renderFondoTab();
         else if (activeTab === 'reparto' || activeTab === 'parte') renderReparto();
       });
-    }).subscribe(status => { if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') setTimeout(subscribe, 3000); });
+    }).subscribe(st => rtEstado(st, gen));
   }catch(e){}
   try{
     sb.channel('cierre_cierre').on('postgres_changes', { event: '*', schema: 'public', table: 'limp_cierre' }, payload => {
       const row = payload.new || payload.old || {};
       if (row.src === SB_TAB) return;          /* cambio nuestro */
       if (row.fecha === curISO) loadParte();   /* otra persona marcó algo */
-    }).subscribe(status => { if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') setTimeout(subscribe, 3000); });
+    }).subscribe(st => rtEstado(st, gen));
   }catch(e){}
 }
 $('syncBanner').addEventListener('click', () => { $('syncBanner').style.display = 'none'; loadParte(); });
